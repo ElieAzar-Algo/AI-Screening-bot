@@ -41,12 +41,14 @@ app.get("/api/settings", async (req, res) => {
 
 app.post("/api/settings", async (req, res) => {
   try {
-    const provider = req.body.provider === "deepseek" ? "deepseek" : "openai";
+    const provider = ["openai","deepseek","grok","gemini"].includes(req.body.provider) ? req.body.provider : "openai";
     const next = {
       provider,
       apiKeys: {
         openai: (req.body?.apiKeys?.openai || "").trim(),
         deepseek: (req.body?.apiKeys?.deepseek || "").trim(),
+        grok: (req.body?.apiKeys?.grok || "").trim(),
+        gemini: (req.body?.apiKeys?.gemini || "").trim(),
       },
     };
     const saved = await writeSettings(next);
@@ -57,9 +59,52 @@ app.post("/api/settings", async (req, res) => {
   }
 });
 
+app.post("/api/test-key", async (req, res) => {
+  const provider = ["openai","deepseek","grok","gemini"].includes(req.body.provider) ? req.body.provider : "openai";
+  const apiKey = (req.body.apiKey || "").trim();
+
+  if (!apiKey) {
+    return res.json({ ok: false, reason: "invalid_key" });
+  }
+
+  const OpenAI = require("openai");
+  const PROVIDER_ENDPOINTS = {
+    openai:   { baseURL: undefined,                                                   model: "gpt-4.1-mini" },
+    deepseek: { baseURL: "https://api.deepseek.com",                                  model: "deepseek-chat" },
+    grok:     { baseURL: "https://api.groq.com/openai/v1",                            model: "llama-3.1-8b-instant" },
+    gemini:   { baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",  model: "gemini-2.5-flash-lite-preview-06-17" },
+  };
+  const { baseURL, model } = PROVIDER_ENDPOINTS[provider] || PROVIDER_ENDPOINTS.openai;
+
+  try {
+    const client = new OpenAI({ apiKey, baseURL });
+    await client.chat.completions.create({
+      model,
+      max_tokens: 5,
+      messages: [{ role: "user", content: "Say OK" }],
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    const status = err?.status || err?.response?.status;
+    if (status === 401) {
+      return res.json({ ok: false, reason: "invalid_key" });
+    }
+    if (status === 402) {
+      return res.json({ ok: false, reason: "insufficient_balance" });
+    }
+    // Some providers return 400 with a balance error message
+    const msg = (err?.message || "").toLowerCase();
+    if (msg.includes("balance") || msg.includes("quota") || msg.includes("credit")) {
+      return res.json({ ok: false, reason: "insufficient_balance" });
+    }
+    return res.json({ ok: false, reason: "invalid_key" });
+  }
+});
+
+
 app.post("/api/screen", async (req, res) => {
   const { roleName, roleText, scoringFields, cvFolderPath } = req.body;
-  const provider = req.body.provider === "deepseek" ? "deepseek" : "openai";
+  const provider = ["openai","deepseek","grok","gemini"].includes(req.body.provider) ? req.body.provider : "openai";
   const inlineKey = (req.body.apiKey || "").trim();
   if (!cvFolderPath) {
     return res.status(400).json({ error: "CV folder path is required." });
@@ -73,9 +118,9 @@ app.post("/api/screen", async (req, res) => {
 
   try {
     const settings = await readSettings();
-    const providerLabel = provider === "deepseek" ? "DeepSeek" : "OpenAI";
+    const providerLabel = { openai: "OpenAI", deepseek: "DeepSeek", grok: "Grok", gemini: "Gemini" }[provider] || "OpenAI";
     const storedProviderKey = settings.apiKeys[provider] || "";
-    const envProviderKey = provider === "deepseek" ? process.env.DEEPSEEK_API_KEY : process.env.OPENAI_API_KEY;
+    const envProviderKey = { openai: process.env.OPENAI_API_KEY, deepseek: process.env.DEEPSEEK_API_KEY, grok: process.env.GROK_API_KEY, gemini: process.env.GEMINI_API_KEY }[provider] || "";
     const runtimeKey = inlineKey || storedProviderKey || envProviderKey;
     if (!runtimeKey) {
       return res.status(400).json({ error: `No ${providerLabel} API key provided.` });
@@ -123,7 +168,7 @@ app.post("/api/screen", async (req, res) => {
   }
 });
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 3010;
 app.listen(PORT, () => {
   console.log(`CV Screener running at http://localhost:${PORT}`);
 });
